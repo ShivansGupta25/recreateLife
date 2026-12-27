@@ -50,7 +50,7 @@ function validateRegistration(body) {
   return { errors, name, email, password };
 }
 
-export function createAuthRouter(prisma) {
+function createAuthRouter(prisma) {
   const router = express.Router();
 
   router.post("/register", async (req, res) => {
@@ -109,3 +109,5 @@ export function createAuthRouter(prisma) {
 
   return router;
 }
+
+export default createAuthRouter
