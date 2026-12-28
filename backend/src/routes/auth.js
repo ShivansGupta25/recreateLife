@@ -196,6 +196,20 @@ export function createAuthRouter(prisma, options = {}) {
         });
       }
 
+      const payload = jwt.decode(token);
+      const cookieMaxAge =
+        payload?.exp && payload?.iat
+          ? (payload.exp - payload.iat) * 1000
+          : 60 * 60 * 1000;
+
+      res.cookie("accessToken", token, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: cookieMaxAge,
+        path: "/",
+      });
+
       return res.status(200).json({
         success: true,
         message: "Login successful.",

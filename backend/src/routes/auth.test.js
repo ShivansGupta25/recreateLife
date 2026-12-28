@@ -250,6 +250,13 @@ test("login finds a normalized email, compares the password, and returns an expi
     assert.equal(payload.sub, "1");
     assert.equal(payload.email, "ada@example.com");
     assert.equal(payload.exp - payload.iat, 15 * 60);
+
+    const cookies = response.headers.get("set-cookie");
+    assert.match(cookies, /^accessToken=[^;]+;/);
+    assert.match(cookies, /HttpOnly/);
+    assert.match(cookies, /SameSite=Lax/);
+    assert.match(cookies, /Max-Age=900/);
+    assert.doesNotMatch(cookies, /; Secure(?:=|;|$)/);
   }, {
     jwtSecret: "test-login-secret",
     jwtExpiresIn: "15m",
