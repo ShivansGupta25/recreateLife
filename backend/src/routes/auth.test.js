@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import bcrypt from "bcrypt";
 import express from "express";
+import jwt from "jsonwebtoken";
 import { createAuthRouter } from "./auth.js";
 
 function postRegistration(url, body) {
@@ -31,6 +32,24 @@ async function withRegistrationEndpoint(prisma, run) {
   try {
     const address = server.address();
     await run(`http://127.0.0.1:${address.port}/api/auth/register`);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
+async function withAuthEndpoint(prisma, run, authOptions) {
+  const app = express();
+  app.use(express.json());
+  app.use("/api/auth", createAuthRouter(prisma, authOptions));
+
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+
+  try {
+    const address = server.address();
+    await run(`http://127.0.0.1:${address.port}`);
   } finally {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -187,7 +206,7 @@ test("login rejects missing and invalid fields before database access", async ()
   assert.equal(databaseCalled, false);
 });
 
-test("login finds a normalized email and compares the bcrypt password", async () => {
+test("login finds a normalized email, compares the password, and returns an expiring JWT", async () => {
   let lookupArgs;
   const passwordHash = await bcrypt.hash("correct horse battery staple", 12);
   const createdAt = new Date().toISOString();
@@ -205,16 +224,9 @@ test("login finds a normalized email and compares the bcrypt password", async ()
       },
     },
   };
-  const app = express();
-  app.use(express.json());
-  app.use("/api/auth", createAuthRouter(prisma));
-  const server = app.listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-
-  try {
-    const address = server.address();
+  await withAuthEndpoint(prisma, async (baseUrl) => {
     const response = await postLogin(
-      `http://127.0.0.1:${address.port}/api/auth/login`,
+      `${baseUrl}/api/auth/login`,
       { email: " ADA@Example.com ", password: "correct horse battery staple" },
     );
     const body = await response.json();
@@ -232,11 +244,16 @@ test("login finds a normalized email and compares the bcrypt password", async ()
     });
     assert.equal(body.success, true);
     assert.equal("password" in body.user, false);
-  } finally {
-    await new Promise((resolve, reject) => {
-      server.close((error) => (error ? reject(error) : resolve()));
-    });
-  }
+    assert.equal(typeof body.token, "string");
+
+    const payload = jwt.verify(body.token, "test-login-secret");
+    assert.equal(payload.sub, "1");
+    assert.equal(payload.email, "ada@example.com");
+    assert.equal(payload.exp - payload.iat, 15 * 60);
+  }, {
+    jwtSecret: "test-login-secret",
+    jwtExpiresIn: "15m",
+  });
 });
 
 test("login returns the same unauthorized response for unknown email or wrong password", async () => {
@@ -289,4 +306,58 @@ test("login returns the same unauthorized response for unknown email or wrong pa
       });
     }
   }
+});
+
+test("login rejects passwords longer than bcrypt's 72-byte limit", async () => {
+  let databaseCalled = false;
+  const prisma = {
+    user: {
+      findUnique: async () => {
+        databaseCalled = true;
+        return null;
+      },
+    },
+  };
+
+  await withAuthEndpoint(prisma, async (baseUrl) => {
+    const response = await postLogin(
+      `${baseUrl}/api/auth/login`,
+      { email: "ada@example.com", password: "x".repeat(73) },
+    );
+    const body = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.equal(body.errors.password, "Password must be 72 bytes or fewer.");
+  });
+
+  assert.equal(databaseCalled, false);
+});
+
+test("login fails safely when JWT configuration is missing", async () => {
+  const passwordHash = await bcrypt.hash("correct horse battery staple", 12);
+  const prisma = {
+    user: {
+      findUnique: async () => ({
+        id: 1,
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        password: passwordHash,
+        createdAt: new Date().toISOString(),
+      }),
+    },
+  };
+
+  await withAuthEndpoint(prisma, async (baseUrl) => {
+    const response = await postLogin(
+      `${baseUrl}/api/auth/login`,
+      { email: "ada@example.com", password: "correct horse battery staple" },
+    );
+    const body = await response.json();
+
+    assert.equal(response.status, 500);
+    assert.deepEqual(body, {
+      success: false,
+      message: "Unable to log in.",
+    });
+  }, { jwtSecret: "" });
 });

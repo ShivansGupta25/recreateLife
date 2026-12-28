@@ -1,5 +1,6 @@
 import bcrypt from "bcrypt";
 import express from "express";
+import jwt from "jsonwebtoken";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const BCRYPT_ROUNDS = 12;
@@ -66,12 +67,16 @@ function validateLogin(body) {
 
   if (!password) {
     errors.password = "Password is required.";
+  } else if (Buffer.byteLength(password, "utf8") > MAX_BCRYPT_PASSWORD_BYTES) {
+    errors.password = "Password must be 72 bytes or fewer.";
   }
 
   return { errors, email, password };
 }
 
-export function createAuthRouter(prisma) {
+export function createAuthRouter(prisma, options = {}) {
+  const jwtSecret = options.jwtSecret ?? process.env.JWT_SECRET;
+  const jwtExpiresIn = options.jwtExpiresIn ?? process.env.JWT_EXPIRES_IN ?? "1h";
   const router = express.Router();
 
   router.post("/register", async (req, res) => {
@@ -163,9 +168,38 @@ export function createAuthRouter(prisma) {
         });
       }
 
+      if (!jwtSecret) {
+        console.error("User login failed: JWT_SECRET is not configured.");
+        return res.status(500).json({
+          success: false,
+          message: "Unable to log in.",
+        });
+      }
+
+      let token;
+      try {
+        token = jwt.sign(
+          {
+            sub: String(user.id),
+            email: user.email,
+          },
+          jwtSecret,
+          {
+            expiresIn: jwtExpiresIn,
+          },
+        );
+      } catch (error) {
+        console.error("JWT generation failed:", error);
+        return res.status(500).json({
+          success: false,
+          message: "Unable to log in.",
+        });
+      }
+
       return res.status(200).json({
         success: true,
         message: "Login successful.",
+        token,
         user: {
           id: user.id,
           name: user.name,
