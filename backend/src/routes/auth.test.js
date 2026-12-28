@@ -12,6 +12,14 @@ function postRegistration(url, body) {
   });
 }
 
+function postLogin(url, body) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 async function withRegistrationEndpoint(prisma, run) {
   const app = express();
   app.use(express.json());
@@ -142,4 +150,143 @@ test("registration handles concurrent duplicate email submissions", async () => 
 
     assert.equal(response.status, 409);
   });
+});
+
+test("login rejects missing and invalid fields before database access", async () => {
+  let databaseCalled = false;
+  const prisma = {
+    user: {
+      findUnique: async () => {
+        databaseCalled = true;
+        return null;
+      },
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use("/api/auth", createAuthRouter(prisma));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+
+  try {
+    const address = server.address();
+    const response = await postLogin(
+      `http://127.0.0.1:${address.port}/api/auth/login`,
+      { email: "not-an-email", password: "" },
+    );
+    const body = await response.json();
+
+    assert.equal(response.status, 400);
+    assert.deepEqual(Object.keys(body.errors).sort(), ["email", "password"]);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+
+  assert.equal(databaseCalled, false);
+});
+
+test("login finds a normalized email and compares the bcrypt password", async () => {
+  let lookupArgs;
+  const passwordHash = await bcrypt.hash("correct horse battery staple", 12);
+  const createdAt = new Date().toISOString();
+  const prisma = {
+    user: {
+      findUnique: async (args) => {
+        lookupArgs = args;
+        return {
+          id: 1,
+          name: "Ada Lovelace",
+          email: "ada@example.com",
+          password: passwordHash,
+          createdAt,
+        };
+      },
+    },
+  };
+  const app = express();
+  app.use(express.json());
+  app.use("/api/auth", createAuthRouter(prisma));
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+
+  try {
+    const address = server.address();
+    const response = await postLogin(
+      `http://127.0.0.1:${address.port}/api/auth/login`,
+      { email: " ADA@Example.com ", password: "correct horse battery staple" },
+    );
+    const body = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(lookupArgs, {
+      where: { email: "ada@example.com" },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        password: true,
+        createdAt: true,
+      },
+    });
+    assert.equal(body.success, true);
+    assert.equal("password" in body.user, false);
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("login returns the same unauthorized response for unknown email or wrong password", async () => {
+  const passwordHash = await bcrypt.hash("correct password", 12);
+  const cases = [
+    {
+      prismaUser: null,
+      password: "any password",
+    },
+    {
+      prismaUser: {
+        id: 1,
+        name: "Ada Lovelace",
+        email: "ada@example.com",
+        password: passwordHash,
+        createdAt: new Date().toISOString(),
+      },
+      password: "wrong password",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const prisma = {
+      user: {
+        findUnique: async () => testCase.prismaUser,
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use("/api/auth", createAuthRouter(prisma));
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+
+    try {
+      const address = server.address();
+      const response = await postLogin(
+        `http://127.0.0.1:${address.port}/api/auth/login`,
+        { email: "ada@example.com", password: testCase.password },
+      );
+      const body = await response.json();
+
+      assert.equal(response.status, 401);
+      assert.deepEqual(body, {
+        success: false,
+        message: "Invalid email or password.",
+      });
+    } finally {
+      await new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  }
 });
