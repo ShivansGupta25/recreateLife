@@ -368,3 +368,5 @@ test("login fails safely when JWT configuration is missing", async () => {
     });
   }, { jwtSecret: "" });
 });
+
+
